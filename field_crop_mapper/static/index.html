@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Field Crop Mapper</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:13px Segoe UI,sans-serif;display:flex;height:100vh;color:#111;background:#fff}
+#side{width:340px;overflow:auto;border-right:1px solid #ccc;padding:8px}
+#main{flex:1;display:flex;flex-direction:column;min-width:0}
+#view{flex:1;background:#222;cursor:crosshair;display:block;width:100%;min-height:0}
+#bar{padding:6px;border-bottom:1px solid #ccc;display:flex;gap:4px;flex-wrap:wrap;align-items:center}
+#table{max-height:35vh;overflow:auto;border-top:1px solid #ccc}
+h3{margin:12px 0 6px;font-size:13px;border-bottom:1px solid #ddd}
+input,select,button{font:inherit;color:#111;background:#fff;border:1px solid #999;border-radius:3px;padding:3px 6px}
+button{cursor:pointer}button.on{background:#1769aa;color:#fff}
+.row{display:flex;gap:4px;margin:3px 0;align-items:center;flex-wrap:wrap}.row input[type=text]{flex:1;min-width:0}.row input[type=range]{flex:1}
+table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:2px 5px;text-align:left;white-space:nowrap}
+td input{border:0;width:100%;min-width:60px}tr.sel{background:#fff3b0}.ask{background:#ffe0e0}
+#msg{color:#1769aa;margin-left:auto}
+#results table{width:100%}#results td:first-child{white-space:normal;max-width:96px}#results td{padding-left:3px;padding-right:3px}
+</style></head><body>
+<div id="side">
+<h3>1. Open</h3>
+<div class="row"><input type="text" id="ortho" placeholder="Orthomosaic (required)"><button data-b="ortho">…</button></div>
+<div class="row"><input type="text" id="dsm" placeholder="DSM (optional)"><button data-b="dsm">…</button></div>
+<div class="row"><input type="text" id="dtm" placeholder="DTM (optional)"><button data-b="dtm">…</button></div>
+<div class="row">Sowing date <input type="date" id="sowing"> Flight <input type="date" id="date"></div>
+<div class="row">Pixel size in cm (only if the image has no map scale) <input type="number" id="gsd" style="width:60px"></div>
+<div class="row"><button id="open">Open image</button><span id="heightinfo"></span></div>
+<h3>2. Field boundaries</h3>
+<div>Choose <b>Fields</b> above the image, then draw with <b>Polygon</b> or <b>Rectangle</b>.</div>
+<h3>3. Check soil and plants</h3>
+<div class="row"><button id="suggest">Pick thresholds from this image</button></div>
+<div class="row">Green <input type="range" id="t_green" min="-0.05" max="0.3" step="0.005"><span id="v_green"></span></div>
+<div class="row">Height m <input type="range" id="t_height" min="0.05" max="1.5" step="0.05"><span id="v_height"></span></div>
+<div class="row">Tree m <input type="range" id="t_tree" min="1" max="6" step="0.1"><span id="v_tree"></span></div>
+<div class="row"><button id="preview">Show preview</button><button id="hide">Hide</button></div>
+<h3>4. Plot boundaries (optional)</h3>
+<div class="row">Smallest plot m² <input type="number" id="minarea" value="4" style="width:55px"> Gap m <input type="number" id="gap" value="0.4" step="0.1" style="width:55px"></div>
+<div class="row"><button id="findplots">Find plots from soil gaps</button></div>
+<div class="row"><button id="shpload">Load shapefile</button><button id="shpsave">Save shapefile</button></div>
+<h3>5. Results</h3>
+<div class="row"><button id="run"><b>Identify crop and area</b></button><button id="export">Export table + map</button></div>
+<div id="results"></div>
+</div>
+<div id="main">
+<div id="bar">
+Edit: <button data-layer="fields" class="on">Fields</button><button data-layer="plots">Plots</button>
+| <button data-tool="select" class="on">Select (V)</button><button data-tool="rect">Rectangle (R)</button><button data-tool="poly">Polygon (N)</button>
+| <button id="copy">Copy (D)</button><button id="del">Delete</button><button id="undo">Undo</button>
+| Grid <span id="lab_across">columns</span> <input type="text" id="cols" value="4" title="A number for equal parts, or sizes like 2,1,1" style="width:64px">× <span>rows</span> <input type="text" id="rows" value="2" title="A number for equal parts, or sizes like 2,1,1" style="width:64px"> gap m <input type="number" id="ggap" value="0.5" step="0.1" style="width:52px"><button id="split">Split</button>
+| <button id="addcol">Add column</button><button id="showtable">Hide table</button><span id="msg">Open an image to start.</span>
+</div>
+<canvas id="view"></canvas>
+<div id="table"></div>
+</div>
+<script>
+const $=id=>document.getElementById(id), cv=$('view'), cx=cv.getContext('2d');
+let img=null, over=null, S={fields:[],plots:[],cols:[]}, layer='fields', tool='select', sel=-1, view={s:1,x:0,y:0}, draft=null, drag=null, hist=[];
+const say=t=>$('msg').textContent=t;
+async function post(url,body){
+  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});
+  if(!r.ok){const e=await r.json().catch(()=>({error:r.statusText}));say(e.error);throw new Error(e.error)}
+  return (r.headers.get('content-type')||'').startsWith('image')?r.blob():r.json();
+}
+const th=()=>({green:+$('t_green').value,height:+$('t_height').value,tree:+$('t_tree').value});
+function showTh(){for(const k of ['green','height','tree'])$('v_'+k).textContent=$('t_'+k).value}
+const blobImg=b=>new Promise(ok=>{const i=new Image();i.onload=()=>ok(i);i.src=URL.createObjectURL(b)});
+function push(){hist.push(JSON.stringify(S));if(hist.length>100)hist.shift()}
+let saveT;function changed(){draw();table();clearTimeout(saveT);saveT=setTimeout(()=>img&&post('/save',S),600)}
+
+// ---- view ----
+const scr=p=>[p[0]*view.s+view.x,p[1]*view.s+view.y], world=(x,y)=>[(x-view.x)/view.s,(y-view.y)/view.s];
+function draw(){
+  cv.width=cv.clientWidth;cv.height=cv.clientHeight;
+  if(!img)return;
+  cx.setTransform(view.s,0,0,view.s,view.x,view.y);cx.drawImage(img,0,0);if(over)cx.drawImage(over,0,0);
+  cx.setTransform(1,0,0,1,0,0);
+  for(const key of ['fields','plots'])S[key].forEach((s,i)=>{
+    const on=key===layer&&i===sel;
+    path(s.pts,true);cx.lineWidth=on?3:(key==='fields'?2:1.2);cx.strokeStyle=on?'#fff':(key==='fields'?'#00e5ff':'#ffd400');cx.stroke();
+    if(on)s.pts.forEach(p=>{const [x,y]=scr(p);cx.fillStyle='#fff';cx.fillRect(x-4,y-4,8,8)});
+    if(key===layer&&view.s>0.6){const c=centre(s.pts),[x,y]=scr(c);cx.fillStyle='#fff';cx.fillText(s.name,x-6,y+3)}
+  });
+  if(draft){path(draft,tool==='rect');cx.strokeStyle='#f0f';cx.lineWidth=2;cx.stroke()}
+}
+function path(pts,close){cx.beginPath();pts.forEach((p,i)=>{const [x,y]=scr(p);i?cx.lineTo(x,y):cx.moveTo(x,y)});if(close)cx.closePath()}
+const centre=p=>p.reduce((a,q)=>[a[0]+q[0]/p.length,a[1]+q[1]/p.length],[0,0]);
+function inside(p,poly){let c=false;for(let i=0,j=poly.length-1;i<poly.length;j=i++){const a=poly[i],b=poly[j];
+  if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0])c=!c}return c}
+const nextName=()=>{const u=new Set(S[layer].map(s=>s.name));let n=1;const pre=layer==='fields'?'F':'P';while(u.has(pre+n))n++;return pre+n};
+function add(pts){S[layer].push({name:nextName(),crop:'',attrs:{},pts});sel=S[layer].length-1}
+
+// ---- mouse ----
+cv.onmousedown=e=>{
+  if(!img)return;const m=[e.offsetX,e.offsetY],w=world(...m);
+  if(e.button!==0){drag={pan:m};return}
+  if(tool==='poly'){
+    if(!draft){draft=[w,w]}else{const [x,y]=scr(draft[0]);
+      if(draft.length>3&&Math.hypot(x-m[0],y-m[1])<10){finishPoly();return}draft.push(w)}
+    draw();return}
+  if(tool==='rect'){draft=[w,w,w,w];drag={rect:w};return}
+  const s=S[layer][sel];
+  if(s){const v=s.pts.findIndex(p=>{const [x,y]=scr(p);return Math.hypot(x-m[0],y-m[1])<7});
+    if(v>=0){push();drag={vertex:v};return}}
+  sel=-1;for(let i=S[layer].length-1;i>=0;i--)if(inside(w,S[layer][i].pts)){sel=i;break}
+  if(sel>=0){push();drag={move:w}}else drag={pan:m};
+  draw();table();
+};
+cv.onmousemove=e=>{
+  const m=[e.offsetX,e.offsetY],w=world(...m);
+  if(tool==='poly'&&draft){draft[draft.length-1]=w;draw();return}
+  if(!drag)return;
+  if(drag.pan){view.x+=m[0]-drag.pan[0];view.y+=m[1]-drag.pan[1];drag.pan=m}
+  else if(drag.rect){const a=drag.rect;draft=[a,[w[0],a[1]],w,[a[0],w[1]]]}
+  else if(drag.move){const d=[w[0]-drag.move[0],w[1]-drag.move[1]];S[layer][sel].pts=S[layer][sel].pts.map(p=>[p[0]+d[0],p[1]+d[1]]);drag.move=w}
+  else if(drag.vertex!==undefined)moveCorner(S[layer][sel].pts,drag.vertex,w,e.altKey);
+  draw();
+};
+// a corner of a rectangle keeps it a rectangle (Alt moves the corner freely)
+function moveCorner(p,i,w,free){
+  if(p.length!==4||free){p[i]=w;return}
+  const o=p[(i+2)%4],n=(i+1)%4,q=(i+3)%4;
+  const unit=(a,b)=>{const d=[b[0]-a[0],b[1]-a[1]],l=Math.hypot(...d)||1;return [d[0]/l,d[1]/l]};
+  const u=unit(o,p[n]),v=unit(o,p[q]),d=[w[0]-o[0],w[1]-o[1]];
+  const a=d[0]*u[0]+d[1]*u[1],b=d[0]*v[0]+d[1]*v[1];
+  p[n]=[o[0]+u[0]*a,o[1]+u[1]*a];p[q]=[o[0]+v[0]*b,o[1]+v[1]*b];p[i]=[o[0]+u[0]*a+v[0]*b,o[1]+u[1]*a+v[1]*b];
+}
+window.onmouseup=()=>{
+  if(!drag)return;
+  if(drag.rect){const d=draft;draft=null;if(Math.hypot(d[2][0]-d[0][0],d[2][1]-d[0][1])>5){push();add(d);setTool('select')}}
+  const edited=!drag.pan;drag=null;edited?changed():draw();
+};
+function finishPoly(){
+  // a double-click must not leave two corners on the same spot
+  const d=draft.slice(0,-1).filter((p,i,a)=>!i||Math.hypot(p[0]-a[i-1][0],p[1]-a[i-1][1])*view.s>3);draft=null;if(d.length>2){push();add(d)}setTool('select');changed()}
+cv.ondblclick=()=>{if(tool==='poly'&&draft)finishPoly()};
+cv.oncontextmenu=e=>e.preventDefault();
+cv.onwheel=e=>{e.preventDefault();const f=e.deltaY<0?1.2:1/1.2;view.x=e.offsetX-(e.offsetX-view.x)*f;view.y=e.offsetY-(e.offsetY-view.y)*f;view.s*=f;draw()};
+
+// ---- edits ----
+function setTool(t){tool=t;draft=null;document.querySelectorAll('[data-tool]').forEach(b=>b.classList.toggle('on',b.dataset.tool===t));draw()}
+document.querySelectorAll('[data-tool]').forEach(b=>b.onclick=()=>setTool(b.dataset.tool));
+document.querySelectorAll('[data-layer]').forEach(b=>b.onclick=()=>{layer=b.dataset.layer;sel=-1;document.querySelectorAll('[data-layer]').forEach(c=>c.classList.toggle('on',c===b));draw();table()});
+const cur=()=>S[layer][sel];
+$('del').onclick=()=>{if(cur()){push();S[layer].splice(sel,1);sel=-1;changed()}};
+$('copy').onclick=()=>{const s=cur();if(s){push();const c=JSON.parse(JSON.stringify(s));c.pts=c.pts.map(p=>[p[0]+15,p[1]+15]);c.name=nextName();S[layer].push(c);sel=S[layer].length-1;changed()}};
+$('undo').onclick=()=>{if(hist.length){S=JSON.parse(hist.pop());sel=-1;changed()}};
+function rotate(deg){const s=cur();if(!s)return;push();const c=centre(s.pts),a=deg*Math.PI/180;
+  s.pts=s.pts.map(p=>{const x=p[0]-c[0],y=p[1]-c[1];return [c[0]+x*Math.cos(a)-y*Math.sin(a),c[1]+x*Math.sin(a)+y*Math.cos(a)]});changed()}
+$('addcol').onclick=()=>{let box=$('newcol');
+  if(!box){box=document.createElement('input');box.id='newcol';box.placeholder='column name, then Enter';$('addcol').after(box);box.focus();
+    box.onkeydown=e=>{if(e.key==='Escape'){box.remove();return}if(e.key!=='Enter')return;
+      const n=box.value.trim().slice(0,10);if(n&&!['name','crop'].includes(n)&&!S.cols.includes(n)){push();S.cols.push(n);changed()}box.remove()};return}
+  box.focus()};
+window.onkeydown=e=>{
+  if(['INPUT','SELECT'].includes(e.target.tagName))return;
+  const k=e.key.toLowerCase();
+  if(e.ctrlKey&&k==='z'){$('undo').click();return}
+  if(k==='v')setTool('select');if(k==='r')setTool('rect');if(k==='n')setTool('poly');if(k==='d')$('copy').click();
+  if(k==='delete'||k==='backspace')$('del').click();
+  if(k==='['||k==='{')rotate(e.shiftKey?-5:-0.5);if(k===']'||k==='}')rotate(e.shiftKey?5:0.5);
+  if(k==='enter'&&draft)finishPoly();if(k==='escape'){draft=null;sel=-1;draw()}
+};
+// attribute table of the layer being edited
+function table(){
+  const t=$('table');t.textContent='';const tb=document.createElement('table');t.appendChild(tb);
+  const head=tb.insertRow();['name','crop (blank = let the model decide)',...S.cols].forEach(h=>{const c=document.createElement('th');c.textContent=h;head.appendChild(c)});
+  S[layer].forEach((s,i)=>{const r=tb.insertRow();if(i===sel)r.className='sel';r.onclick=()=>{sel=i;draw();[...tb.rows].forEach((x,j)=>x.className=j===i+1?'sel':'')};
+    ['name','crop',...S.cols].forEach(k=>{const inp=document.createElement('input');const special=k==='name'||k==='crop';
+      inp.value=(special?s[k]:s.attrs[k])||'';inp.onchange=()=>{push();special?s[k]=inp.value:s.attrs[k]=inp.value;changed()};r.insertCell().appendChild(inp)})});
+}
+
+$('showtable').onclick=()=>{const t=$('table'),hide=t.style.display!=='none';t.style.display=hide?'none':'';$('showtable').textContent=hide?'Show table':'Hide table';draw()};
+
+// ---- server actions ----
+document.querySelectorAll('[data-b]').forEach(b=>b.onclick=async()=>{const r=await post('/browse',{ext:'.tif'});if(r.path)$(b.dataset.b).value=r.path});
+$('open').onclick=async()=>{
+  say('Opening the image…');
+  const r=await post('/open',{ortho:$('ortho').value,dsm:$('dsm').value,dtm:$('dtm').value,sowing:$('sowing').value,gsd:$('gsd').value});
+  img=await new Promise(ok=>{const i=new Image();i.onload=()=>ok(i);i.src='/image?'+Date.now()});
+  S=r.saved||{fields:[],plots:[],cols:[]};sel=-1;over=null;hist=[];$('results').textContent='';
+  view.s=Math.min(cv.clientWidth/r.w,cv.clientHeight/r.h);view.x=view.y=0;
+  $('heightinfo').textContent='Height: '+r.height;say(r.saved?'Image and your saved boundaries loaded.':'Image loaded. Draw the field boundaries.');draw();table();
+};
+$('suggest').onclick=async()=>{const r=await post('/suggest',{fields:S.fields});for(const k in r)$('t_'+k).value=r[k];showTh();$('preview').click()};
+for(const k of ['green','height','tree'])$('t_'+k).oninput=showTh;
+for(const k of ['green','height','tree'])$('t_'+k).onchange=()=>$('preview').click();
+$('preview').onclick=async()=>{over=await blobImg(await post('/preview',{fields:S.fields,th:th()}));draw();say('Check the preview. Move a slider if soil or plants are wrong.')};
+$('hide').onclick=()=>{over=null;draw()};
+let replaceAsked=0;
+$('findplots').onclick=async()=>{
+  if(!S.fields.length){say('Draw a field boundary first.');return}
+  if(S.plots.length&&!(replaceAsked&&Date.now()-replaceAsked<8000)){replaceAsked=Date.now();say('This replaces your '+S.plots.length+' plots. Click the button again to go ahead.');return}replaceAsked=0;
+  const r=await post('/plots',{fields:S.fields,th:th(),min_area:$('minarea').value,gap:$('gap').value});
+  push();S.plots=r.map((pts,i)=>({name:'P'+(i+1),crop:'',attrs:{},pts}));sel=-1;say(r.length+' plots found. Edit any that are wrong.');changed();
+};
+$('shpload').onclick=async()=>{const p=await post('/browse',{ext:'.shp'});if(!p.path)return;
+  const r=await post('/shp/read',{path:p.path});push();S[layer]=r;r.forEach(s=>Object.keys(s.attrs).forEach(k=>{if(!S.cols.includes(k))S.cols.push(k)}));
+  sel=-1;say(r.length+' shapes loaded into '+layer+'.');changed()};
+$('shpsave').onclick=async()=>{const p=await post('/browse',{ext:'.shp',save:true});if(!p.path)return;
+  await post('/shp/write',{path:p.path,shapes:S[layer]});say(layer+' saved to '+p.path)};
+$('run').onclick=async()=>{
+  say('Identifying crops…');
+  const r=await post('/run',{fields:S.fields,plots:S.plots,th:th(),date:$('date').value});
+  over=await new Promise(ok=>{const i=new Image();i.onload=()=>ok(i);i.src='/overlay?'+Date.now()});draw();
+  const box=$('results');box.textContent='';
+  const tb=document.createElement('table');box.appendChild(tb);
+  const row=(cells,tag,cls)=>{const tr=tb.insertRow();if(cls)tr.className=cls;cells.forEach(c=>{const d=document.createElement(tag);d.textContent=c;tr.appendChild(d)})};
+  row(['name','crop','ha','stage'],'th');
+  r.rows.sort((a,b)=>(a.kind==='plot')-(b.kind==='plot'));
+  r.rows.forEach(x=>row([x.name,x.crop+(x.ask?' ?':''),x.area_ha,x.stage],'td',x.ask?'ask':''));
+  say(r.rows.some(x=>x.ask)?'Rows marked ? are unsure: please type the right crop in the table below and run again.':'Done.');
+};
+$('export').onclick=async()=>{const p=await post('/browse',{ext:'.csv',save:true});if(!p.path)return;await post('/export',{path:p.path});say('Saved the table and map.')};
+window.onresize=draw;
+(function init(){$('t_green').value=0.05;$('t_height').value=0.25;$('t_tree').value=2.5;showTh()})();
+// ---- grid: live preview, draggable block lines, Split makes it real, Edit grid re-opens it ----
+let GR=null;
+const quad=p=>{const [A,B,C,D]=p;return {lx:Math.hypot(B[0]-A[0],B[1]-A[1])||1,ly:Math.hypot(D[0]-A[0],D[1]-A[1])||1,
+  at:(u,v)=>{const t=[A[0]+(B[0]-A[0])*u,A[1]+(B[1]-A[1])*u],b=[D[0]+(C[0]-D[0])*u,D[1]+(C[1]-D[1])*u];return [t[0]+(b[0]-t[0])*v,t[1]+(b[1]-t[1])*v]},
+  uv:q=>{const a=[B[0]-A[0],B[1]-A[1]],b=[D[0]-A[0],D[1]-A[1]],d=[q[0]-A[0],q[1]-A[1]],det=a[0]*b[1]-a[1]*b[0]||1;return [(d[0]*b[1]-d[1]*b[0])/det,(a[0]*d[1]-a[1]*d[0])/det]}}};
+// "4" gives four equal parts; "2,1,1" gives parts in those proportions (or widths in metres)
+const parts=id=>{const v=$(id).value.trim();if(!v.includes(','))return Array(Math.max(1,Math.min(100,parseInt(v)||1))).fill(1);return v.split(',').map(Number).filter(n=>n>0)};
+const total=a=>a.reduce((p,q)=>p+q,0);
+// the box the grid is laid in: a four-corner shape itself, otherwise the rectangle around the polygon, along its first edge
+function frame(p){if(p.length===4)return p;
+  const [a,b]=p,l=Math.hypot(b[0]-a[0],b[1]-a[1])||1,x=(b[0]-a[0])/l,y=(b[1]-a[1])/l;
+  const us=p.map(q=>(q[0]-a[0])*x+(q[1]-a[1])*y),vs=p.map(q=>(q[1]-a[1])*x-(q[0]-a[0])*y),at=(u,v)=>[a[0]+u*x-v*y,a[1]+u*y+v*x];
+  const u0=Math.min(...us),u1=Math.max(...us),v0=Math.min(...vs),v1=Math.max(...vs);return [at(u0,v0),at(u1,v0),at(u1,v1),at(u0,v1)]}
+const area=p=>p.reduce((t,a,i)=>{const b=p[(i+1)%p.length];return t+a[0]*b[1]-b[0]*a[1]},0)/2;
+// the part of the polygon inside one block
+function clip(poly,cell){const turn=Math.sign(area(cell));let out=poly;
+  for(let i=0;i<4&&out.length;i++){const a=cell[i],b=cell[(i+1)%4],side=q=>turn*((b[0]-a[0])*(q[1]-a[1])-(b[1]-a[1])*(q[0]-a[0])),next=[];
+    out.forEach((q,j)=>{const r=out[(j+1)%out.length],m=side(q),n=side(r);if(m>=0)next.push(q);
+      if((m>=0)!==(n>=0)){const t=m/(m-n);next.push([q[0]+(r[0]-q[0])*t,q[1]+(r[1]-q[1])*t])}});
+    out=next}
+  return out.filter((q,j)=>{const r=out[(j+1)%out.length];return Math.hypot(q[0]-r[0],q[1]-r[1])>0.05})}
+function layout(){const q=quad(frame(GR.shape.pts)),size=(w,len)=>{const free=len-GR.g*(w.length-1);return w.length&&free>0?w.map(x=>free*x/total(w)):null};
+  return {q,w:size(GR.w,q.lx),h:size(GR.h,q.ly)}}
+function base(){const {q,w,h}=layout(),out=[];if(!w||!h)return out;let y=0;
+  for(const ch of h){let x=0;for(const cw of w){let c=[q.at(x/q.lx,y/q.ly),q.at((x+cw)/q.lx,y/q.ly),q.at((x+cw)/q.lx,(y+ch)/q.ly),q.at(x/q.lx,(y+ch)/q.ly)];
+    if(GR.free){c=clip(GR.shape.pts,c);if(c.length<3||Math.abs(area(c))<4)c=null}out.push(c);x+=cw+GR.g}y+=ch+GR.g}
+  return out}
+// the blocks as they are now: {i: place in the grid, pts}. A hand-edited block is kept as offsets (four corners) or as its own outline
+const cells=()=>base().map((p,i)=>{const o=GR.off[i];return {i,pts:GR.free?(o||p):p.map((q,j)=>o?[q[0]+o[j][0],q[1]+o[j][1]]:[q[0],q[1]])}}).filter(c=>c.pts&&!GR.gone.has(c.i));
+function setCell(i,pts){if(GR.free){GR.off[i]=pts;return}const b=base()[i];GR.off[i]=pts.map((q,j)=>[q[0]-b[j][0],q[1]-b[j][1]])}
+const gridHint='Drag a block, its side or its corner. Shift+drag moves a whole line or the whole grid. Delete removes a block. Then click Split.';
+function startGrid(){
+  const s=cur();if(!s||s.pts.length<3){GR=null;say('Select a polygon or rectangle first.');draw();return false}
+  const was=GR&&GR.shape===s?GR:null,w=parts('cols'),h=parts('rows'),same=was&&was.w.length===w.length&&was.h.length===h.length;
+  GR={free:s.pts.length!==4,shape:s,w,h,g:Math.max(0,+$('ggap').value||0)/0.1,old:was&&was.old,snapshot:was&&was.snapshot,off:same?was.off:[],gone:same?was.gone:new Set(),sel:same?was.sel:-1};
+  say(base().length?gridHint:'The gap is too large for this box.');draw();return true}
+for(const id of ['cols','rows','ggap'])$(id).oninput=startGrid;
+function lineAt(m){
+  const {q,w,h}=layout(),[u,v]=q.uv(world(...m));
+  for(const [axis,sizes,len] of [[0,w,q.lx],[1,h,q.ly]]){
+    if(!sizes||(axis?u:v)<0||(axis?u:v)>1)continue;let c=0;
+    for(let k=1;k<sizes.length;k++){c+=sizes[k-1];const t=(c+GR.g*(k-1)+GR.g/2)/len,p=scr(axis?q.at(u,t):q.at(t,v));
+      if(Math.hypot(p[0]-m[0],p[1]-m[1])<Math.max(8,GR.g*view.s/2+4))return {axis,k}}}
+  return null}
+function dragLine(m){
+  const {q,w,h}=layout(),[u,v]=q.uv(world(...m)),{axis,k}=GR.drag,sizes=[...(axis?h:w)],len=axis?q.ly:q.lx;
+  const before=total(sizes.slice(0,k-1)),two=sizes[k-1]+sizes[k],min=Math.min(5,two/2),x=(axis?v:u)*len-GR.g*(k-1)-GR.g/2-before;
+  sizes[k-1]=Math.max(min,Math.min(two-min,x));sizes[k]=two-sizes[k-1];GR[axis?'h':'w']=sizes;
+  $(axis?'rows':'cols').value=sizes.map(s=>(s*0.1).toFixed(1)).join(',');draw()}
+const drawShapes=draw;
+draw=function(){drawShapes();if(GR&&cur()!==GR.shape)GR=null;if(!GR||!img)return;
+  for(const c of cells()){const on=c.i===GR.sel;path(c.pts,true);cx.setLineDash(on?[]:[6,4]);cx.lineWidth=on?3:2;cx.strokeStyle='#ff3df0';cx.stroke();
+    if(on)c.pts.forEach(p=>{const [x,y]=scr(p);cx.fillStyle='#ff3df0';cx.fillRect(x-4,y-4,8,8)})}
+  cx.setLineDash([])};
+window.onresize=()=>draw();
+const near=(p,m,d)=>{const [x,y]=scr(p);return Math.hypot(x-m[0],y-m[1])<d};
+function nearSide(a,b,m){const [x1,y1]=scr(a),[x2,y2]=scr(b),dx=x2-x1,dy=y2-y1,t=Math.max(0,Math.min(1,((m[0]-x1)*dx+(m[1]-y1)*dy)/(dx*dx+dy*dy||1)));return Math.hypot(x1+t*dx-m[0],y1+t*dy-m[1])<6}
+// what is under the mouse: a block's corner, side or body
+function hit(m){
+  const list=cells().sort((a,b)=>(a.i===GR.sel?-1:0)-(b.i===GR.sel?-1:0));
+  for(const c of list){const j=c.pts.findIndex(p=>near(p,m,7));if(j>=0)return {type:'corner',c,j}}
+  for(const c of list){const j=c.pts.findIndex((p,j)=>nearSide(p,c.pts[(j+1)%c.pts.length],m));if(j>=0)return {type:'side',c,j}}
+  const c=list.find(c=>inside(world(...m),c.pts));return c?{type:'block',c}:null}
+const baseDown=cv.onmousedown,baseMove=cv.onmousemove,baseUp=window.onmouseup;
+cv.onmousedown=e=>{
+  if(!(img&&GR&&cur()===GR.shape&&tool==='select'&&e.button===0)){baseDown(e);return}
+  const m=[e.offsetX,e.offsetY],w=world(...m);
+  if(e.shiftKey){ // whole grid: the box corner, a row or column line, or everything
+    const v=GR.shape.pts.findIndex(p=>near(p,m,8)),l=lineAt(m);
+    if(v>=0)GR.drag={type:'box',v};else if(l)GR.drag={type:'line',...l};else if(inside(w,GR.shape.pts))GR.drag={type:'grid',last:w};else drag={pan:m};
+    return}
+  const h=hit(m);
+  if(!h){GR.sel=-1;drag={pan:m};draw();return}
+  GR.sel=h.c.i;GR.drag={type:h.type,i:h.c.i,j:h.j,from:w,pts:h.c.pts};draw()};
+function dragBlock(e){
+  const m=[e.offsetX,e.offsetY],w=world(...m),d=GR.drag;
+  if(d.type==='line'){GR.drag=d;dragLine(m);return}
+  if(d.type==='box'){moveCorner(GR.shape.pts,d.v,w,e.altKey);draw();return}
+  if(d.type==='grid'){const dx=w[0]-d.last[0],dy=w[1]-d.last[1];GR.shape.pts=GR.shape.pts.map(p=>[p[0]+dx,p[1]+dy]);if(GR.free)GR.off.forEach((o,i)=>{if(o)GR.off[i]=o.map(p=>[p[0]+dx,p[1]+dy])});d.last=w;draw();return}
+  let pts=d.pts.map(p=>[...p]),mx=w[0]-d.from[0],my=w[1]-d.from[1];
+  if(d.type==='block')pts=pts.map(p=>[p[0]+mx,p[1]+my]);
+  else if(d.type==='corner')moveCorner(pts,d.j,w,e.altKey);
+  else{const a=d.j,b=(d.j+1)%pts.length,ex=pts[b][0]-pts[a][0],ey=pts[b][1]-pts[a][1],l=Math.hypot(ex,ey)||1;
+    if(!e.altKey){const nx=-ey/l,ny=ex/l,k=mx*nx+my*ny;mx=nx*k;my=ny*k}   // a side moves straight in or out
+    for(const k of [a,b])pts[k]=[pts[k][0]+mx,pts[k][1]+my]}
+  setCell(d.i,pts);draw()}
+cv.onmousemove=e=>{
+  if(GR&&GR.drag){dragBlock(e);return}
+  cv.style.cursor='crosshair';
+  if(GR&&!drag&&tool==='select'){const h=hit([e.offsetX,e.offsetY]);if(h)cv.style.cursor=h.type==='block'?'move':h.type==='corner'?'nwse-resize':'grab'}
+  baseMove(e)};
+window.onmouseup=e=>{if(GR&&GR.drag){GR.drag=null;return}baseUp(e)};
+window.addEventListener('keydown',e=>{if(!GR||GR.sel<0||['INPUT','SELECT'].includes(e.target.tagName))return;
+  const c=cells().find(c=>c.i===GR.sel);if(!c)return;
+  if(e.key==='Delete'||e.key==='Backspace'){GR.gone.add(c.i);GR.sel=-1}
+  else if('[]{}'.includes(e.key)){const a=(e.shiftKey?5:0.5)*(e.key===']'||e.key==='}'?1:-1)*Math.PI/180,o=centre(c.pts);
+    setCell(c.i,c.pts.map(p=>{const x=p[0]-o[0],y=p[1]-o[1];return [o[0]+x*Math.cos(a)-y*Math.sin(a),o[1]+x*Math.sin(a)+y*Math.cos(a)]}))}
+  else return;
+  e.stopImmediatePropagation();e.preventDefault();draw()},true);
+window.addEventListener('keydown',e=>{if(e.key!=='Escape'||!GR)return;
+  if(GR.snapshot){S=JSON.parse(GR.snapshot);sel=-1;GR=null;say('Grid left as it was.');changed()}else{GR=null;draw()}},true);
+$('split').onclick=()=>{
+  if(!(GR&&cur()===GR.shape)&&!startGrid())return;
+  const list=cells();if(!list.length){say('The gap is too large for this box.');return}
+  const grid={id:Date.now(),box:GR.shape.pts.map(p=>[...p]),w:GR.w,h:GR.h,g:GR.g},old=GR.old||[];
+  push();if(layer==='plots')S.plots.splice(sel,1);
+  const from=layer;layer='plots';
+  list.forEach(c=>{add(c.pts);const s=S.plots[S.plots.length-1];s.grid=grid;s.cell=c.i;const o=old.find(p=>p.cell===c.i);if(o){s.name=o.name;s.crop=o.crop;s.attrs=o.attrs}});
+  layer=from;sel=-1;GR=null;say(list.length+' blocks made. To change them, select one and click Edit grid.');changed()};
+if(!$('editgrid')){const b=document.createElement('button');b.id='editgrid';b.textContent='Edit grid';$('split').after(b)}
+$('editgrid').onclick=()=>{
+  const s=layer==='plots'&&cur();if(!s||!s.grid){say('Click Plots, then select a block that was made with Split.');return}
+  const g=s.grid,snapshot=JSON.stringify(S);push();
+  const old=S.plots.filter(p=>p.grid&&p.grid.id===g.id);S.plots=S.plots.filter(p=>!old.includes(p));
+  const box={name:'box',crop:'',attrs:{},pts:g.box.map(p=>[...p])};S.plots.push(box);sel=S.plots.length-1;
+  GR={free:box.pts.length!==4,shape:box,w:[...g.w],h:[...g.h],g:g.g,old,snapshot,off:[],gone:new Set(),sel:-1};
+  // keep every change made to single blocks, before or after the split
+  const b=base();b.forEach((p,i)=>{const o=old.find(q=>q.cell===i);if(!o)GR.gone.add(i);else if(p&&!(o.pts.length===p.length&&o.pts.every((v,j)=>Math.hypot(v[0]-p[j][0],v[1]-p[j][1])<0.5))&&(GR.free||o.pts.length===4))setCell(i,o.pts)});
+  for(const [id,a] of [['cols',g.w],['rows',g.h]])$(id).value=a.every(x=>x===a[0])?a.length:a.map(x=>+(x*(a.some(y=>y>10)?0.1:1)).toFixed(1)).join(',');
+  $('ggap').value=+(g.g*0.1).toFixed(2);setTool('select');table();say('Grid re-opened. '+gridHint+' Esc cancels.')};
+const copyShape=$('copy').onclick;
+$('copy').onclick=()=>{const n=S[layer].length;copyShape();if(S[layer].length>n)delete cur().grid};
+// ---- same-size plots: mark one plot with three clicks, then click where the others start ----
+let SZ=null;
+// clicks: top-left, top-right and bottom-left of the first plot, then the top-left of each other column
+// (along the first row) and of each other row (down the first column). All plots get the same size
+function sameRects(p){
+  if(p.length<3)return [];
+  const [a,b]=p,l=Math.hypot(b[0]-a[0],b[1]-a[1]);if(!(l>2))return [];
+  const rough=[(b[0]-a[0])/l,(b[1]-a[1])/l],colClicks=[b],rowClicks=[];
+  // nearer to the direction of the top edge: a column. Nearer to square from it: a row
+  for(const q of p.slice(2)){const d=[q[0]-a[0],q[1]-a[1]],u=d[0]*rough[0]+d[1]*rough[1],v=d[1]*rough[0]-d[0]*rough[1];
+    if(u>Math.abs(v))colClicks.push(q);else if(Math.abs(v)>2)rowClicks.push(q)}
+  if(!rowClicks.length)return [];
+  // the tilt comes from all clicks together, so the far ones make it accurate
+  let sx=0,sy=0;
+  for(const q of colClicks){sx+=q[0]-a[0];sy+=q[1]-a[1]}
+  for(const q of rowClicks){const dx=q[0]-a[0],dy=q[1]-a[1],s=Math.sign(dy*rough[0]-dx*rough[1]);sx+=s*dy;sy-=s*dx}
+  const n=Math.hypot(sx,sy),x=[sx/n,sy/n],y=[-x[1],x[0]],U=q=>(q[0]-a[0])*x[0]+(q[1]-a[1])*x[1],V=q=>(q[0]-a[0])*y[0]+(q[1]-a[1])*y[1];
+  const w=U(b),ends=rowClicks.map(V).sort((m,k)=>Math.abs(m)-Math.abs(k)),h=ends[0];
+  const cols=[0,...colClicks.slice(1).map(U)].sort((m,k)=>m-k),rows=[0,...ends.slice(1)];
+  const at=(u,v)=>[a[0]+u*x[0]+v*y[0],a[1]+u*x[1]+v*y[1]];
+  return rows.flatMap(v=>cols.map(u=>[at(u,v),at(u+w,v),at(u+w,v+h),at(u,v+h)]))}
+const sameSteps=['Click the TOP-LEFT corner of the first plot.','Click the TOP-RIGHT corner of the first plot (this sets the width).',
+ 'Click the BOTTOM-LEFT corner of the first plot (this sets the height).',
+ 'Click the TOP-LEFT of every other column along the first row, and of every other plot down the first column. Enter makes the plots, Backspace removes a click.'];
+function sameUI(){const b=$('samesize'),n=SZ&&SZ.pts.length>2?sameRects(SZ.pts).length:0;b.textContent=n?'Make '+n+' plots':'Same size (S)';if(SZ)say(sameSteps[Math.min(SZ.pts.length,3)])}
+function sameFinish(){
+  const list=SZ&&SZ.pts.length>2?sameRects(SZ.pts):[];if(!list.length){say('Mark the first plot with three clicks first.');return}
+  push();document.querySelector('[data-layer=plots]').click();list.forEach(add);setTool('select');sel=-1;say(list.length+' plots made.');changed()}
+if(!$('samesize')){const b=document.createElement('button');b.id='samesize';b.dataset.tool='same';b.textContent='Same size (S)';document.querySelector('[data-tool=poly]').after(' ',b)}
+const toolBefore=setTool;
+setTool=function(t){toolBefore(t);SZ=t==='same'?{pts:[],mouse:null}:null;sameUI();if(t!=='same')$('samesize').textContent='Same size (S)';draw()};
+$('samesize').onclick=()=>{if(!img){say('Open an image first.');return}if(SZ&&SZ.pts.length>2){sameFinish();return}if(typeof GR!=='undefined')GR=null;setTool('same')};
+const drawBefore=draw;
+draw=function(){drawBefore();if(!SZ||!img||!SZ.pts.length)return;
+  const p=SZ.mouse?[...SZ.pts,SZ.mouse]:SZ.pts;cx.strokeStyle='#ff3df0';cx.lineWidth=2;
+  if(p.length<3){path(p,false);cx.stroke()}else{cx.setLineDash([6,4]);for(const r of sameRects(p)){path(r,true);cx.stroke()}cx.setLineDash([])}
+  for(const q of SZ.pts){const [x,y]=scr(q);cx.beginPath();cx.moveTo(x-7,y);cx.lineTo(x+7,y);cx.moveTo(x,y-7);cx.lineTo(x,y+7);cx.stroke()}};
+window.onresize=()=>draw();
+const downBefore=cv.onmousedown,moveBefore=cv.onmousemove;
+cv.onmousedown=e=>{if(!(SZ&&img&&e.button===0)){downBefore(e);return}SZ.pts.push(world(e.offsetX,e.offsetY));sameUI();draw()};
+cv.onmousemove=e=>{if(SZ&&!drag){SZ.mouse=world(e.offsetX,e.offsetY);draw();return}moveBefore(e)};
+window.addEventListener('keydown',e=>{
+  if(['INPUT','SELECT'].includes(e.target.tagName))return;
+  if(!SZ){if(e.key.toLowerCase()==='s'&&!e.ctrlKey)$('samesize').click();return}
+  if(e.key==='Enter')sameFinish();else if(e.key==='Escape')setTool('select');else if(e.key==='Backspace'){SZ.pts.pop();sameUI();draw()}else return;
+  e.stopImmediatePropagation();e.preventDefault()},true);
+// ---- several shapes at once: Ctrl+click, Shift+drag a box, invert; move, copy, rotate, delete or edit them together ----
+let MS=new Set(),MB=null,MG=null;
+const chosen=()=>{const m=S[layer].filter(s=>MS.has(s));return m.length?m:(cur()?[cur()]:[])};
+function pick(list){MS=new Set(list);sel=list.length===1?S[layer].indexOf(list[0]):-1;draw();table();if(list.length>1)say(list.length+' selected. Delete, D to copy, drag to move, [ ] to rotate, or type in the table to set all.')}
+const drawOne=draw;
+draw=function(){drawOne();if(!img)return;
+  for(const s of S[layer])if(MS.has(s)){path(s.pts,true);cx.lineWidth=3;cx.strokeStyle='#fff';cx.stroke();cx.fillStyle='rgba(255,255,255,.25)';cx.fill()}
+  if(MB){const [a,b]=MB;cx.setLineDash([5,3]);cx.lineWidth=1.5;cx.strokeStyle='#fff';cx.strokeRect(a[0],a[1],b[0]-a[0],b[1]-a[1]);cx.setLineDash([])}};
+window.onresize=()=>draw();
+const downOne=cv.onmousedown,moveOne=cv.onmousemove,upOne=window.onmouseup;
+cv.onmousedown=e=>{
+  if(!(img&&tool==='select'&&e.button===0&&!(typeof GR!=='undefined'&&GR))){downOne(e);return}
+  const m=[e.offsetX,e.offsetY],w=world(...m);
+  if(e.shiftKey){MB=[m,m];return}
+  const s=[...S[layer]].reverse().find(s=>inside(w,s.pts));
+  if(e.ctrlKey||e.metaKey){if(!s){drag={pan:m};return}const list=chosen(),i=list.indexOf(s);i<0?list.push(s):list.splice(i,1);pick(list);if(!list.length){MS.clear();sel=-1;draw();table()}return}
+  if(s&&MS.size>1&&MS.has(s)){push();MG=w;return}
+  if(MS.size){MS.clear();draw();table()}
+  downOne(e)};
+cv.onmousemove=e=>{
+  if(MB){MB[1]=[e.offsetX,e.offsetY];draw();return}
+  if(MG){const w=world(e.offsetX,e.offsetY),dx=w[0]-MG[0],dy=w[1]-MG[1];MG=w;for(const s of chosen())s.pts=s.pts.map(p=>[p[0]+dx,p[1]+dy]);draw();return}
+  moveOne(e)};
+window.onmouseup=e=>{
+  if(MB){const [a,b]=MB.map(p=>world(...p));MB=null;
+    const inBox=S[layer].filter(s=>{const c=centre(s.pts);return (c[0]-a[0])*(c[0]-b[0])<=0&&(c[1]-a[1])*(c[1]-b[1])<=0});
+    pick([...new Set([...S[layer].filter(s=>MS.has(s)),...inBox])]);return}
+  if(MG){MG=null;changed();return}
+  upOne(e)};
+const delOne=$('del').onclick,copyOne=$('copy').onclick,rotateOne=rotate;
+$('del').onclick=()=>{const list=chosen();if(!list.length)return;if(!S[layer].some(s=>MS.has(s))){delOne();return}
+  push();S[layer]=S[layer].filter(s=>!list.includes(s));MS.clear();sel=-1;say(list.length+' deleted. Undo brings them back.');changed()};
+$('copy').onclick=()=>{const list=chosen();if(!S[layer].some(s=>MS.has(s))){copyOne();return}
+  push();const made=list.map(s=>{const c=JSON.parse(JSON.stringify(s));delete c.grid;c.pts=c.pts.map(p=>[p[0]+15,p[1]+15]);c.name=nextName();S[layer].push(c);return c});pick(made);changed()};
+rotate=function(deg){const list=chosen();if(!S[layer].some(s=>MS.has(s))){rotateOne(deg);return}
+  push();const o=centre(list.map(s=>centre(s.pts))),a=deg*Math.PI/180;
+  for(const s of list)s.pts=s.pts.map(p=>{const x=p[0]-o[0],y=p[1]-o[1];return [o[0]+x*Math.cos(a)-y*Math.sin(a),o[1]+x*Math.sin(a)+y*Math.cos(a)]});changed()};
+const tableOne=table;
+table=function(){tableOne();const rows=$('table').querySelectorAll('tr'),keys=['name','crop',...S.cols];
+  S[layer].forEach((s,i)=>{const r=rows[i+1];if(!r)return;if(MS.has(s))r.className='sel';
+    r.onclick=e=>{if(e.ctrlKey||e.metaKey){const list=chosen(),j=list.indexOf(s);j<0?list.push(s):list.splice(j,1);pick(list)}
+      else if(e.target.tagName!=='INPUT'){pick([s])}else if(!MS.has(s)){MS.clear();sel=i;draw();rows.forEach((x,j)=>x.className=j===i+1?'sel':'')}};
+    r.querySelectorAll('input').forEach((inp,c)=>{const one=inp.onchange,k=keys[c];
+      inp.onchange=()=>{if(k==='name'||!MS.has(s)||MS.size<2){one();return}push();for(const t of chosen())k==='crop'?t.crop=inp.value:t.attrs[k]=inp.value;changed()}})})};
+function invertPick(){const now=new Set(chosen());pick(S[layer].filter(s=>!now.has(s)))}
+if(!$('invert')){const a=document.createElement('button');a.id='selall';a.textContent='Select all';const b=document.createElement('button');b.id='invert';b.textContent='Invert';$('undo').after(' ',a,' ',b)}
+$('selall').onclick=()=>pick([...S[layer]]);
+$('invert').onclick=invertPick;
+window.addEventListener('keydown',e=>{if(['INPUT','SELECT'].includes(e.target.tagName))return;
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a'){e.preventDefault();pick([...S[layer]])}
+  else if(e.key==='Escape'&&MS.size){MS.clear();table()}},true);
+// ---- layout: collapsible sections on the left, one floating tool panel for the task that is open ----
+(function(){
+const css=document.createElement('style');css.textContent=`
+#side{width:300px;padding:0}
+.sec{border-bottom:1px solid #ccc}
+.sec>button{display:flex;gap:8px;width:100%;border:0;border-radius:0;padding:10px;background:#f4f6f8;font-weight:600;text-align:left}
+.sec>button::before{content:'▸';width:10px}.sec.open>button::before{content:'▾'}.sec.open>button{background:#e3eef7}
+.sec>div{display:none;padding:8px 10px}.sec.open>div{display:block}
+#side input[type=text]{min-width:0}
+#main{position:relative}#bar{justify-content:flex-end;min-height:32px}
+#float{position:absolute;top:44px;right:12px;width:232px;background:#fff;border:1px solid #999;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.35);display:none;z-index:5}
+#float>header{display:flex;justify-content:space-between;align-items:center;padding:5px 8px;background:#1769aa;color:#fff;border-radius:5px 5px 0 0;cursor:move;font-weight:600}
+#float>header button{background:transparent;color:#fff;border:0}
+#float .grp{padding:6px 8px;border-top:1px solid #ddd}#float .grp>b{display:block;font-size:11px;color:#555;margin-bottom:4px;text-transform:uppercase}
+#float input{width:64px!important}#float .grp>div>span{width:58px}#float .grp>div{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+#float.min .grp{display:none}`;document.head.appendChild(css);
+const side=$('side'),bar=$('bar'),main=$('main'),secs={};
+// turn each heading and what follows it into a section that opens and closes
+const names=['Open data','Field boundaries','Soil and plants','Plot boundaries','Results'],keys=['open','fields','soil','plots','results'];
+[...side.querySelectorAll('h3')].forEach((h,i)=>{
+  const sec=document.createElement('div'),head=document.createElement('button'),body=document.createElement('div');
+  sec.className='sec';head.textContent=(i+1)+'. '+names[i];sec.append(head,body);
+  while(h.nextSibling&&h.nextSibling.nodeName!=='H3')body.appendChild(h.nextSibling);
+  h.replaceWith(sec);secs[keys[i]]={sec,head,body}});
+secs.fields.body.textContent='Draw each field with the floating tools. You can also load them from a shapefile.';
+secs.plots.body.insertAdjacentHTML('afterbegin','<div style="margin-bottom:6px">Draw plots with the floating tools, or find them from the soil gaps.</div>');
+const shp=$('shpload').parentNode;
+// the floating panel
+const f=document.createElement('div');f.id='float';f.innerHTML='<header><span></span><button title="Collapse">▾</button></header>';main.appendChild(f);
+const group=(title,items)=>{const g=document.createElement('div');g.className='grp';const t=document.createElement('b');t.textContent=title;const d=document.createElement('div');d.append(...items.filter(Boolean));g.append(t,d);f.appendChild(g);return g};
+const q=s=>document.querySelector(s),text=t=>document.createTextNode(t),rowsLabel=$('rows').previousElementSibling;
+group('Draw',[q('[data-tool=rect]'),q('[data-tool=poly]'),$('samesize')]);
+group('Select and edit',[q('[data-tool=select]'),$('selall'),$('invert'),$('copy'),$('del'),$('undo')]);
+const grid=group('Split into a grid',[$('lab_across'),$('cols'),rowsLabel,$('rows'),text('gap m'),$('ggap'),$('split'),$('editgrid')]);
+// one label and box per line
+{const br=()=>{const i=document.createElement('i');i.style.flexBasis='100%';return i};$('cols').after(br());$('rows').after(br());$('ggap').after(br())}
+group('Table',[$('showtable'),$('addcol')]);
+const layers=[...bar.querySelectorAll('[data-layer]')];
+for(const n of [...bar.childNodes])if(n.id!=='msg')n.nodeType===1&&n.dataset.layer?n.style.display='none':n.remove();
+f.querySelector('header button').onclick=e=>{const m=f.classList.toggle('min');e.target.textContent=m?'▸':'▾'};
+f.querySelector('header').onmousedown=e=>{if(e.target.tagName==='BUTTON')return;e.preventDefault();
+  const dx=e.clientX-f.offsetLeft,dy=e.clientY-f.offsetTop;
+  const move=ev=>{f.style.left=Math.max(0,Math.min(main.clientWidth-f.offsetWidth,ev.clientX-dx))+'px';f.style.top=Math.max(0,Math.min(main.clientHeight-30,ev.clientY-dy))+'px';f.style.right='auto'};
+  const up=()=>{document.removeEventListener('mousemove',move);document.removeEventListener('mouseup',up)};
+  document.addEventListener('mousemove',move);document.addEventListener('mouseup',up)};
+let task=null;
+function showTask(key){ // 'fields' or 'plots', or null to put the panel away
+  task=key;f.style.display=key?'block':'none';if(!key)return;
+  f.querySelector('header span').textContent=key==='fields'?'Field tools':'Plot tools';
+  grid.style.display=$('samesize').style.display=key==='plots'?'':'none';
+  secs[key].body.appendChild(shp)}
+function setOpen(key,open){
+  secs[key].sec.classList.toggle('open',open);
+  if(key!=='fields'&&key!=='plots')return;
+  const other=key==='fields'?'plots':'fields';
+  if(open){secs[other].sec.classList.remove('open');showTask(key);const b=layers.find(b=>b.dataset.layer===key);if(layer!==key)b.click()}
+  else if(task===key){showTask(null);setTool('select')}
+  draw()}
+for(const k of keys)secs[k].head.onclick=()=>setOpen(k,!secs[k].sec.classList.contains('open'));
+// tools that switch to plots on their own (Split, Same size) open that section too
+for(const b of layers){const was=b.onclick;b.onclick=()=>{was();if(task!==b.dataset.layer)setOpen(b.dataset.layer,true)}}
+$('table').style.display='none';$('showtable').textContent='Show table';
+setOpen('open',true);
+// a reload brings the last image and its boundaries back
+const openOne=$('open').onclick,ids=['ortho','dsm','dtm','sowing','gsd'];
+let opening=null;
+$('open').onclick=async()=>{while(opening)await opening.catch(()=>{});const old=img;clearTimeout(saveT);img=null;opening=openOne();try{await opening}catch(e){img=old;throw e}finally{opening=null}localStorage.setItem('fieldcropmapper.last',JSON.stringify(ids.map(i=>$(i).value)))};
+const last=JSON.parse(localStorage.getItem('fieldcropmapper.last')||'null');
+if(last&&last[0]){ids.forEach((i,n)=>$(i).value=last[n]||'');$('open').onclick().catch(()=>{})}
+})();
+// ---- move the selected outline between fields and plots ----
+(function(){
+if($('tolayer'))return;
+const b=document.createElement('button');b.id='tolayer';$('undo').after(' ',b);
+const label=()=>b.textContent=layer==='plots'?'Make it a field':'Make it a plot';
+const drawMove=draw;draw=function(){label();drawMove()};window.onresize=()=>draw();label();
+b.onclick=()=>{const list=chosen();if(!list.length){say('Select an outline first.');return}
+  push();const to=layer==='plots'?'fields':'plots',pre=to==='fields'?'F':'P';
+  S[layer]=S[layer].filter(s=>!list.includes(s));
+  for(const s of list){delete s.grid;delete s.cell;const used=new Set(S[to].map(t=>t.name));let n=1;while(used.has(pre+n))n++;s.name=pre+n;S[to].push(s)}
+  MS.clear();sel=-1;say(list.length+' moved to '+to+'.');changed()};
+})();
+// ---- all flights, one after another, and one-click crop buttons ----
+(function(){
+let list=[],at=-1;
+const css=document.createElement('style');css.textContent=`
+#flights{max-height:46vh;overflow:auto;border:1px solid #ccc;margin-top:6px}
+#flights div{padding:4px 6px;border-bottom:1px solid #eee;cursor:pointer;font-size:12px}
+#flights div:hover{background:#eef5fb}#flights div.on{background:#cfe3f5;font-weight:600}
+#flights span{color:#1b7a2f;display:block;font-weight:400}
+.tick{display:inline-block;font-size:17px;margin-right:5px}.tick.green{color:#168a2c}.tick.yellow{color:#e0a800}#flights span.yellow{color:#9a7400}
+#flightnav{display:flex;gap:6px;align-items:center;margin-top:8px}
+#crops button{border-left:12px solid var(--c)}`;document.head.appendChild(css);
+const body=$('open').closest('.sec').lastElementChild,nav=document.createElement('div'),box=document.createElement('div');
+nav.id='flightnav';box.id='flights';
+nav.innerHTML='<b>All flights</b><button id="prevf">◂ Previous</button><button id="nextf">Next ▸</button>';
+const ok=document.createElement('button'),key=document.createElement('div');
+ok.id='accept';ok.textContent='✓ Yes, the copied marks are right';ok.style.cssText='display:none;margin-top:6px;background:#ffe27a;font-weight:600;width:100%';
+key.style.cssText='font-size:12px;margin-top:6px';key.innerHTML='<b class="tick green">✓</b>your marks &nbsp; <b class="tick yellow">✓</b>copied, to check';
+const onlyb=document.createElement('button');onlyb.textContent='Next to check ▸';key.append(' ',onlyb);
+body.prepend(nav,key,ok,box);
+onlyb.onclick=()=>{const n=list.findIndex((f,i)=>i>at&&f.tocheck),m=n>=0?n:list.findIndex(f=>f.tocheck);m>=0?go(m):say('Nothing left to check.')};
+ok.onclick=async()=>{push();for(const s of [...S.fields,...S.plots])if(s.attrs&&s.attrs.copied){s.attrs.checked='yes';delete s.attrs.copied}
+  clearTimeout(saveT);await post('/save',S);draw();table();await refresh();say('Accepted. This flight now has a green tick.')};
+function paint(){box.textContent='';list.forEach((f,i)=>{const d=document.createElement('div');d.className=i===at?'on':'';
+  d.textContent=(i+1)+'. '+f.date+'  '+(f.crop==='Not stated'?f.name:f.crop+' · '+f.name);
+  if(f.marked.length){const t=document.createElement('b');t.className='tick '+(f.tocheck?'yellow':'green');t.textContent='✓';d.prepend(t);
+    const m=document.createElement('span');m.className=f.tocheck?'yellow':'';m.textContent=(f.tocheck?'copied, please check: ':'your marks: ')+f.marked.join(', ');d.appendChild(m)}
+  d.title=(f.lat?f.lat.toFixed(5)+', '+f.lon.toFixed(5)+'  ·  ':'')+'date from '+f.dated_by;
+  d.onclick=()=>go(i);box.appendChild(d)});
+  ok.style.display=list[at]&&list[at].tocheck?'block':'none';const on=box.querySelector('.on');if(on)on.scrollIntoView({block:'nearest'})}
+async function refresh(){list=await (await fetch('/flights')).json();list.forEach(f=>f.marked.forEach(n=>window.addCrop&&window.addCrop(n)));at=list.findIndex(f=>f.path===$('ortho').value);paint()}
+let busy=false,old=null;
+async function bringHere(){const path=$('ortho').value;
+  try{const r=await post('/bring',{path});if($('ortho').value!==path)return;
+    clearTimeout(saveT);await $('open').onclick();await refresh();
+    say(r.added?r.added+' blocks copied from your marks of '+r.sources.join(', ')+'. Please check them (yellow tick).':'No marks to copy here: mark this photo yourself.')}
+  catch(e){say('Could not copy marks: '+e.message)}}
+async function go(i){if(busy||i<0||i>=list.length)return;busy=true;
+  try{if(img){clearTimeout(saveT);await post('/save',S)}
+    const f=list[i];say('Opening flight '+(i+1)+' of '+list.length+'…');
+    const s=await post('/siblings',{path:f.path});
+    $('ortho').value=f.path;$('dsm').value=s.dsm;$('dtm').value=s.dtm;$('sowing').value='';
+    old=img;img=null;await $('open').onclick();
+    await refresh();
+    if(img&&!S.brought&&![...S.fields,...S.plots].some(s=>s.crop)){
+      say('Looking for your marks on other photos of this field…');await bringHere();if(S.fields.some(s=>s.attrs&&s.attrs.copied))return}
+    say('Flight '+(at+1)+' of '+list.length+', '+f.date+'. Draw a block, then click its crop.');const h=$('table').ownerDocument.querySelectorAll('.sec>button')[1];if(!h.parentNode.classList.contains('open'))h.click()
+  }catch(e){img=img||old;say('Could not open this flight: '+e.message)}finally{busy=false}}
+$('prevf').onclick=()=>go(at<0?0:at-1);$('nextf').onclick=()=>go(at+1);
+// crop buttons in the floating panel
+const colours={Wheat:'#e6c200',Rice:'#2f7bd9',Maize:'#e8701a',Mustard:'#b450ff',Chickpea:'#c23b4e',Sugarcane:'#2a9d4a',Mango:'#14b8a6',Citrus:'#a3d900',Grapes:'#8b2f8f',Other:'#888'};
+const g=document.createElement('div');g.className='grp';g.id='crops';g.innerHTML='<b>Crop of the selected block</b><div></div>';
+function cropButton(n,c){const b=document.createElement('button');b.textContent=n;b.style.setProperty('--c',c);
+  b.onclick=()=>{const chosenNow=chosen();if(!chosenNow.length){say('Draw or select a block first.');return}
+    push();chosenNow.forEach(s=>s.crop=n);changed();say(chosenNow.map(s=>s.name).join(', ')+' marked '+n+'.');
+    if(at>=0){const marks=new Set([...S.fields,...S.plots].map(s=>s.crop).filter(Boolean));list[at].marked=[...marks].sort();paint()}};
+  g.children[1].appendChild(b)}
+for(const [n,c] of Object.entries(colours))cropButton(n,c);
+// crops the user types in: a new button for each, kept for later
+function addCrop(name){name=String(name).trim().replace(/\s+/g,' ').slice(0,30);if(!name)return null;
+  const have=Object.keys(colours).find(k=>k.toLowerCase()===name.toLowerCase());if(have)return have;
+  name=name[0].toUpperCase()+name.slice(1);
+  let h=0;for(const ch of name)h=(h*37+ch.charCodeAt(0))%360;colours[name]='hsl('+h+',70%,45%)';cropButton(name,colours[name]);
+  localStorage.setItem('fieldcropmapper.crops',JSON.stringify([...new Set([...JSON.parse(localStorage.getItem('fieldcropmapper.crops')||'[]'),name])]));return name}
+try{JSON.parse(localStorage.getItem('fieldcropmapper.crops')||'[]').forEach(addCrop)}catch(e){}
+const own=document.createElement('form');own.style.cssText='display:flex;gap:4px;margin-top:6px';
+own.innerHTML='<input placeholder="Another crop: type its name" style="flex:1;min-width:0"><button style="border-left:0">Add</button>';
+own.onsubmit=e=>{e.preventDefault();const box=own.firstElementChild,n=addCrop(box.value);if(!n)return;box.value='';box.blur();
+  if(chosen().length)[...g.children[1].children].find(b=>b.textContent===n).click();else say(n+' added. Draw or select a block, then click '+n+'.')};
+g.appendChild(own);
+$('float').querySelector('header').after(g);
+const cm=document.createElement('button');cm.id='copymarks';cm.textContent='Copy marks to this field, all season';cm.style.borderLeft='0';
+const row=document.createElement('div');row.style.marginTop='6px';row.appendChild(cm);g.appendChild(row);
+const br=document.createElement('button');br.id='bring';br.textContent='Bring marks here from other photos';
+const row2=document.createElement('div');row2.style.marginTop='4px';row2.appendChild(br);g.appendChild(row2);
+br.onclick=async()=>{clearTimeout(saveT);await post('/save',S);say('Matching with your marked photos…');await bringHere()};
+cm.onclick=async()=>{const path=$('ortho').value;cm.disabled=true;
+  try{clearTimeout(saveT);await post('/save',S);say('Matching the other flights of this field… this can take several minutes.');
+    const r=await post('/copymarks',{path});await refresh();
+    say('Copied to '+r.copied.length+' flights. Left alone: '+r.kept.length+'. Not matched: '+r.failed.length+'. Please check each copy.')}
+  catch(e){say(e.message)}finally{cm.disabled=false}};
+// write the crop name on each marked block
+const drawCrops=draw;draw=function(){drawCrops();const c=cv.getContext('2d');c.save();c.font='bold 13px sans-serif';c.textAlign='center';c.lineWidth=3;c.strokeStyle='#000';
+  for(const s of S[layer]){if(!s.crop)continue;const m=s.pts.reduce((t,p)=>[t[0]+p[0]/s.pts.length,t[1]+p[1]/s.pts.length],[0,0]);
+    const x=m[0]*view.s+view.x,y=m[1]*view.s+view.y+14;c.fillStyle=colours[s.crop]||'#fff';c.strokeText(s.crop,x,y);c.fillText(s.crop,x,y)}c.restore()};
+window.refreshFlights=refresh;window.gotoFlight=go;window.addCrop=addCrop;refresh();
+})();
+</script>
+</body></html>
