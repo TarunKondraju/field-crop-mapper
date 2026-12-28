@@ -72,20 +72,43 @@ def augmented(item, rng, crop=384):
     return a, np.ascontiguousarray(m)
 
 
-def train_network(name, names, items, steps, batch):
+# the layer that names the crops, in each network
+HEAD = dict(unet='head', deeplab='net.classifier.4', segformer='net.decode_head.classifier', dinov2='head.6')
+
+
+def load_start(net, name, names, path):
+    """Weights of an earlier model; the crop layer is copied crop by crop, matched by name."""
+    import torch
+    saved = torch.load(path, map_location='cpu', weights_only=True)
+    mine = net.state_dict()
+    for key, value in saved['state'].items():
+        if key in (HEAD[name] + '.weight', HEAD[name] + '.bias'):
+            for i, n in enumerate(names):
+                if n in saved['names']:
+                    mine[key][i] = value[saved['names'].index(n)]
+        else:
+            mine[key] = value
+    net.load_state_dict(mine)
+
+
+def train_network(name, names, items, steps, batch, start=None):
     import torch
     import torch.nn.functional as F
     dev = 'cuda' if torch.cuda.is_available() else 'cpu'
     torch.manual_seed(0)
     rng = np.random.default_rng(0)
     order = rng.choice(len(items), steps * batch, p=balanced(items))
-    net = methods.network(name, len(names), pretrained=True).to(dev).train()
+    net = methods.network(name, len(names), pretrained=start is None)
+    if start:
+        load_start(net, name, names, start)
+    net = net.to(dev).train()
+    rate = RATE[name] * (0.3 if start else 1)                     # gentler when continuing an earlier model
     if name == 'deeplab':                                        # keep the pretrained batch statistics
         for m in net.net.backbone.modules():
             if isinstance(m, torch.nn.BatchNorm2d):
                 m.eval()
-    opt = torch.optim.AdamW([p for p in net.parameters() if p.requires_grad], lr=RATE[name], weight_decay=1e-2)
-    sch = torch.optim.lr_scheduler.OneCycleLR(opt, RATE[name], total_steps=steps, pct_start=0.05)
+    opt = torch.optim.AdamW([p for p in net.parameters() if p.requires_grad], lr=rate, weight_decay=1e-2)
+    sch = torch.optim.lr_scheduler.OneCycleLR(opt, rate, total_steps=steps, pct_start=0.05)
     t0, total = time.time(), 0.0
     for i in range(steps):
         pairs = [augmented(items[k], rng) for k in order[i * batch:(i + 1) * batch]]

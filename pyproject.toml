@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "field-crop-mapper"
-version = "0.2.0"
+version = "0.3.0"
 description = "Mark, learn and map crops on drone RGB orthomosaics"
 readme = "README.md"
 license = { text = "AGPL-3.0-or-later" }
@@ -22,4 +22,4 @@ field-crop-mapper = "field_crop_mapper.__main__:main"
 packages = ["field_crop_mapper"]
 
 [tool.setuptools.package-data]
-field_crop_mapper = ["static/*.html"]
+field_crop_mapper = ["static/*.html", "models.json"]

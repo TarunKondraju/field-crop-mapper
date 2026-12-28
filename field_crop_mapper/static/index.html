@@ -38,6 +38,8 @@ td input{border:0;width:100%;min-width:60px}tr.sel{background:#fff3b0}.ask{backg
 <div class="row"><button id="shpload">Load shapefile</button><button id="shpsave">Save shapefile</button></div>
 <h3>5. Results</h3>
 <div class="row">Model <select id="method"></select></div>
+<div class="row"><button id="improve">Improve this model with my marks</button><button id="share">Share it…</button></div>
+<div id="job"></div>
 <div class="row"><button id="run"><b>Identify crop and area</b></button><button id="export">Export table + map</button></div>
 <div id="results"></div>
 </div>
@@ -219,6 +221,17 @@ $('run').onclick=async()=>{
   }catch(e){box.textContent='Could not finish: '+e.message;throw e}
   finally{clearInterval(timer);$('run').disabled=false}
 };
+function followJob(){
+  const box=$('job');box.textContent='';const note=document.createElement('div'),bar=document.createElement('progress');bar.max=1;bar.style.width='100%';box.append(note,bar);$('improve').disabled=true;
+  const timer=setInterval(async()=>{let j;try{j=await(await fetch('/improve/status')).json()}catch(e){return}
+    bar.value=j.done;note.textContent=j.text+(j.running?' · '+Math.round(100*j.done)+'%':'');
+    if(!j.running){clearInterval(timer);$('improve').disabled=false;bar.remove()}},1000)}
+$('improve').onclick=async()=>{if(!confirm('Train the chosen model further on all your marked blocks? This needs a graphics card and can take an hour or more.'))return;
+  await post('/save',S);await post('/improve',{method:$('method').value});followJob()};
+$('share').onclick=async()=>{const method=$('method').value,a=await post('/share',{method});
+  if(!confirm(a.summary+'\n\nSend it now?'))return say('Nothing was sent.');
+  say('Uploading…');const r=await post('/share',{method,consent:true});say('Sent for approval: '+r.sent)};
+fetch('/improve/status').then(r=>r.json()).then(j=>{if(j.running)followJob()});
 $('export').onclick=async()=>{const p=await post('/browse',{ext:'.csv',save:true});if(!p.path)return;await post('/export',{path:p.path});say('Saved the table and map.')};
 window.onresize=draw;
 fetch('/methods').then(r=>r.json()).then(list=>{for(const m of list){const o=new Option(m.label+(m.ready?'':' (not trained)'),m.id);o.disabled=!m.ready;$('method').add(o)}
@@ -570,29 +583,32 @@ async function go(i){if(busy||i<0||i>=list.length)return;busy=true;
     await refresh();
     if(img&&!S.brought&&![...S.fields,...S.plots].some(s=>s.crop)){
       say('Looking for your marks on other photos of this field…');await bringHere();if(S.fields.some(s=>s.attrs&&s.attrs.copied))return}
-    say('Flight '+(at+1)+' of '+list.length+', '+f.date+'. Draw a block, then click its crop.');const h=$('table').ownerDocument.querySelectorAll('.sec>button')[1];if(!h.parentNode.classList.contains('open'))h.click()
+    say('Flight '+(at+1)+' of '+list.length+', '+f.date+'. Draw a block, then choose its crop.');const h=$('table').ownerDocument.querySelectorAll('.sec>button')[1];if(!h.parentNode.classList.contains('open'))h.click()
   }catch(e){img=img||old;say('Could not open this flight: '+e.message)}finally{busy=false}}
 $('prevf').onclick=()=>go(at<0?0:at-1);$('nextf').onclick=()=>go(at+1);
 // crop buttons in the floating panel
 const colours={Wheat:'#e6c200',Rice:'#2f7bd9',Maize:'#e8701a',Mustard:'#b450ff',Chickpea:'#c23b4e',Sugarcane:'#2a9d4a',Mango:'#14b8a6',Citrus:'#a3d900',Grapes:'#8b2f8f',Other:'#888'};
 const g=document.createElement('div');g.className='grp';g.id='crops';g.innerHTML='<b>Crop of the selected block</b><div></div>';
-function cropButton(n,c){const b=document.createElement('button');b.textContent=n;b.style.setProperty('--c',c);
-  b.onclick=()=>{const chosenNow=chosen();if(!chosenNow.length){say('Draw or select a block first.');return}
-    push();chosenNow.forEach(s=>s.crop=n);changed();say(chosenNow.map(s=>s.name).join(', ')+' marked '+n+'.');
-    if(at>=0){const marks=new Set([...S.fields,...S.plots].map(s=>s.crop).filter(Boolean));list[at].marked=[...marks].sort();paint()}};
-  g.children[1].appendChild(b)}
-for(const [n,c] of Object.entries(colours))cropButton(n,c);
+const pick=document.createElement('select');pick.id='croppick';pick.style.width='100%';
+pick.add(new Option('Choose a crop…',''));g.children[1].appendChild(pick);
+function markCrop(n){const chosenNow=chosen();if(!chosenNow.length){say('Draw or select a block first.');return}
+  push();chosenNow.forEach(s=>s.crop=n);changed();say(chosenNow.map(s=>s.name).join(', ')+' marked '+n+'.');
+  if(at>=0){const marks=new Set([...S.fields,...S.plots].map(s=>s.crop).filter(Boolean));list[at].marked=[...marks].sort();paint()}}
+pick.onchange=()=>{const n=pick.value;pick.value='';if(n)markCrop(n)};
+// new names go above "Other", which stays last
+function cropOption(n){pick.add(new Option(n,n),[...pick.options].find(o=>o.value==='Other')||null)}
+for(const n of Object.keys(colours))cropOption(n);
 // crops the user types in: a new button for each, kept for later
 function addCrop(name){name=String(name).trim().replace(/\s+/g,' ').slice(0,30);if(!name)return null;
   const have=Object.keys(colours).find(k=>k.toLowerCase()===name.toLowerCase());if(have)return have;
   name=name[0].toUpperCase()+name.slice(1);
-  let h=0;for(const ch of name)h=(h*37+ch.charCodeAt(0))%360;colours[name]='hsl('+h+',70%,45%)';cropButton(name,colours[name]);
+  let h=0;for(const ch of name)h=(h*37+ch.charCodeAt(0))%360;colours[name]='hsl('+h+',70%,45%)';cropOption(name);
   localStorage.setItem('fieldcropmapper.crops',JSON.stringify([...new Set([...JSON.parse(localStorage.getItem('fieldcropmapper.crops')||'[]'),name])]));return name}
 try{JSON.parse(localStorage.getItem('fieldcropmapper.crops')||'[]').forEach(addCrop)}catch(e){}
 const own=document.createElement('form');own.style.cssText='display:flex;gap:4px;margin-top:6px';
 own.innerHTML='<input placeholder="Another crop: type its name" style="flex:1;min-width:0"><button style="border-left:0">Add</button>';
 own.onsubmit=e=>{e.preventDefault();const box=own.firstElementChild,n=addCrop(box.value);if(!n)return;box.value='';box.blur();
-  if(chosen().length)[...g.children[1].children].find(b=>b.textContent===n).click();else say(n+' added. Draw or select a block, then click '+n+'.')};
+  if(chosen().length)markCrop(n);else say(n+' added to the list. Draw or select a block, then choose it.')};
 g.appendChild(own);
 $('float').querySelector('header').after(g);
 const cm=document.createElement('button');cm.id='copymarks';cm.textContent='Copy marks to this field, all season';cm.style.borderLeft='0';

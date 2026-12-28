@@ -115,6 +115,51 @@ def progress():
     from . import methods
     return jsonify(methods.PROGRESS)
 
+JOB = dict(running=False, text='', done=0.0, ok=None)
+
+def watch(proc, steps):
+    import re
+    last = ''
+    for line in proc.stdout:
+        print(line, end='')
+        last = line.strip() or last
+        m = re.search(r'step (\d+) / (\d+)', line)
+        if line.startswith('STAGE '):
+            JOB.update(text=line[6:].strip(), done={'Making': 0.02, 'Testing the pub': 0.1, 'Training': 0.15, 'Testing the new': 0.9}.get(
+                next((k for k in ('Making', 'Testing the pub', 'Training', 'Testing the new') if line[6:].startswith(k)), ''), JOB['done']))
+        elif m:
+            JOB.update(text='Training, step %s of %s' % m.groups(), done=0.15 + 0.75 * int(m[1]) / int(m[2]))
+    ok = proc.wait() == 0
+    JOB.update(running=False, ok=ok, done=1.0 if ok else JOB['done'], text=last.replace('RESULT ', '') if ok else 'Training stopped: ' + last[-200:])
+
+@app.post('/improve')
+def improve():
+    import subprocess
+    from .improve import NETWORKS
+    name = request.get_json().get('method')
+    if name not in NETWORKS:
+        raise ValueError('Only U-Net, DeepLabv3, SegFormer and DINOv2 can be improved here.')
+    if JOB['running']:
+        raise ValueError('Training is already running.')
+    JOB.update(running=True, text='Starting', done=0.0, ok=None)
+    env = dict(os.environ, FCM_DATA=config.DATA, FCM_WORK=config.WORK, PYTHONIOENCODING='utf-8')
+    proc = subprocess.Popen([sys.executable, '-u', '-m', 'field_crop_mapper.improve', name], env=env, text=True, encoding='utf-8',
+                            errors='replace', stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    threading.Thread(target=watch, args=(proc, 1500), daemon=True).start()
+    return jsonify(ok=True)
+
+@app.get('/improve/status')
+def improve_status():
+    return jsonify(JOB)
+
+@app.post('/share')
+def share_model():
+    from . import share
+    d = request.get_json()
+    if d.get('consent') is not True:                  # first call: only say what would be sent
+        return jsonify(summary=share.summary(d.get('method')))
+    return jsonify(sent=share.share(d.get('method')))
+
 @app.post('/run')
 def run():
     global RESULT

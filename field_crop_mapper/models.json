@@ -1,0 +1,36 @@
+{
+ "release": "models-v1",
+ "classes": [
+  "Non-crop",
+  "Rice",
+  "Wheat",
+  "Maize",
+  "Mustard"
+ ],
+ "files": {
+  "crop.pt": {
+   "sha256": "b937c240959184627f4aa434cc31fed3655e4b2c505ce3563e2c4823e8c8a84b",
+   "bytes": 13181056
+  },
+  "deeplab.pt": {
+   "sha256": "e6c1dca5b032664bc67bd1112d1d61327a95d373a08b056e9404facc2b22d5c6",
+   "bytes": 158886878
+  },
+  "dinov2.pt": {
+   "sha256": "97ad6fedf12327fc4f4cea1850ca114d877a1fd5f435b8870d76931098b281c7",
+   "bytes": 91050865
+  },
+  "rf.joblib": {
+   "sha256": "6e18f76b28c61d6e9d0dd1596d52cd2aff9bb7f80f3637ebb23b646f9bcfcdaa",
+   "bytes": 42069946
+  },
+  "segformer.pt": {
+   "sha256": "f65c62f06a4d33e8e33b40f6f31d6d9e66e9ce179ad08b0f9f8b3bc0b07c7557",
+   "bytes": 109561082
+  },
+  "unet.pt": {
+   "sha256": "9352d77cb28e74f769c7f48f1d805636337f1421599d85ace716ffdade15f08b",
+   "bytes": 54376524
+  }
+ }
+}
