@@ -33,12 +33,9 @@ field-crop-mapper --data data --work workspace
 
 The app opens at <http://localhost:8771>. Point `--data` at your own folder of GeoTIFF orthomosaics. They need a projected map coordinate system (for example UTM). The Pix4D folder layout is recognised, and DSM and DTM files are picked up from it.
 
-## Use the published models
+## Published models
 
-```bash
-pip install -e ".[methods]"
-python -m field_crop_mapper.get_models                 # all six, about 470 MB; or name the ones you want
-```
+The trained models are not public yet. They will be released here after the article describing them is published. Until then, train your own from your marks (see below).
 
 They name **rice, wheat, maize, mustard** and non-crop. They were trained on research-farm flights in north India and are
 much less reliable on other places, cameras and growth stages: check the map on the ground before using its areas.
@@ -49,7 +46,7 @@ ImageNet weights.
 
 ## Improve a model and share it
 
-Mark your own blocks, choose U-Net, DeepLabv3, SegFormer or DINOv2 in **Model**, and click **Improve this model with my marks**
+This needs the published models, so it becomes available when they are released. Then mark your own blocks, choose U-Net, DeepLabv3, SegFormer or DINOv2 in **Model**, and click **Improve this model with my marks**
 (or `python -m field_crop_mapper.improve unet`). Training continues from the published model, and the app shows the accuracy
 before and after. Your previous model is kept.
 
@@ -59,7 +56,7 @@ names or coordinates are sent. It needs the GitHub tool [`gh`](https://cli.githu
 
 ## Train your own model
 
-Published models are a separate download (next section). To train from nothing instead, mark crops in the app, then:
+Mark crops in the app, then:
 
 ```bash
 export FCM_DATA=data FCM_WORK=workspace           # PowerShell: $env:FCM_DATA="data"; $env:FCM_WORK="workspace"
