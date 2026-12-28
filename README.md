@@ -1,6 +1,6 @@
 # Field Crop Mapper
 
-Mark crops on drone RGB orthomosaics, train a model from those marks, and estimate which crop is where and over how much area. It runs on your own computer, in the browser. Your images are not uploaded anywhere.
+Mark crops on drone RGB orthomosaics, train a model from those marks, and estimate which crop is where and over how much area. It runs on your own computer, as a desktop window or in the browser. Your images are not uploaded anywhere.
 
 ![Field Crop Mapper with a made-up demo field](docs/screenshot.jpg)
 
@@ -32,6 +32,15 @@ field-crop-mapper --data data --work workspace
 ```
 
 The app opens at <http://localhost:8771>. Point `--data` at your own folder of GeoTIFF orthomosaics. They need a projected map coordinate system (for example UTM). The Pix4D folder layout is recognised, and DSM and DTM files are picked up from it.
+
+### Desktop window
+
+The same app as a PyQt5 program, with no server or browser:
+
+```bash
+pip install -e ".[desktop]"
+field-crop-mapper-desktop --data data --work workspace
+```
 
 ## Published models
 
