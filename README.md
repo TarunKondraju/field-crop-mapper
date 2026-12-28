@@ -11,6 +11,7 @@ Mark crops on drone RGB orthomosaics, train a model from those marks, and estima
 - One-click crop labels, plus any crop you type in.
 - Copies your labels to other flights of the same field in the same season, for you to check.
 - Trains a YOLO26 semantic segmentation model on your labels and tests it on seasons it never saw.
+- Lets you pick the model: YOLO26, SegFormer, U-Net, DeepLabv3, DINOv2 or a random forest, each trained on your labels, or all of them together by majority vote.
 - Reports crop and area for each field, with soil and plant masks from the RGB image (and DSM/DTM when present).
 
 ## Install
@@ -46,6 +47,24 @@ python -m field_crop_mapper.test_model workspace/models/crop.pt 0 first
 The first training run downloads the YOLO26 starting weights through Ultralytics.
 
 Unmarked plants are ignored in training, because their crop is unknown. Only clear bare ground and water outside your marks are learnt as "not crop".
+
+## Choose the model
+
+The **Model** menu next to *Identify crop and area* lists the methods; those not yet trained are greyed out.
+After `train_build`, train any of the others on the same tiles:
+
+```bash
+pip install -e ".[methods]"
+python -m field_crop_mapper.train_methods unet deeplab segformer dinov2 rf
+```
+
+**All trained methods together** (at least three) gives each pixel the class most of them chose, and the results
+table shows the share of each field on which they agree. Low agreement means the area should be checked on the ground.
+`test_model` scores YOLO26 only. A progress bar under the button shows which model is running and how far it has got.
+
+The first training of each network downloads its public starting weights (ImageNet ResNet, `nvidia/mit-b2`,
+DINOv2 ViT-S/14). Check their licences before use; the SegFormer encoder weights are released by NVIDIA for
+non-commercial use.
 
 ## Limits
 

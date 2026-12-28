@@ -162,30 +162,10 @@ class Project:
         return plots
 
     # ---- crop -----------------------------------------------------------------
-    def classify(self):
-        """Class of every pixel of the image from the trained model. Returns (class map, class names)."""
-        if not os.path.exists(config.WEIGHTS):
-            raise RuntimeError('There is no crop model yet. Mark some crops, then train (see the README). Expected: ' + config.WEIGHTS)
-        import torch
-        from ultralytics import YOLO
-        model = YOLO(config.WEIGHTS)
-        names = [model.names[i] for i in sorted(model.names)]
-        # leave the GPU alone when it is short of memory, e.g. while a model is training
-        device = 0 if torch.cuda.is_available() and torch.cuda.mem_get_info()[0] > 2.5e9 else 'cpu'
-        S, STEP = 512, 384
-        out = np.zeros((self.h, self.w), np.uint8)
-        ys = list(range(0, max(self.h - S, 0) + 1, STEP)); xs = list(range(0, max(self.w - S, 0) + 1, STEP))
-        if self.h > S and ys[-1] != self.h - S: ys.append(self.h - S)
-        if self.w > S and xs[-1] != self.w - S: xs.append(self.w - S)
-        edge = (S - STEP) // 2
-        for y in ys:
-            for x in xs:
-                a = self.img[y:y + S, x:x + S]; th, tw = a.shape[:2]
-                a = cv2.copyMakeBorder(a, 0, S - th, 0, S - tw, cv2.BORDER_CONSTANT)
-                c = model.predict(a, imgsz=S, device=device, verbose=False)[0]
-                c = c.semantic_mask.data.cpu().numpy().astype(np.uint8)
-                t, l = (edge if y else 0), (edge if x else 0)
-                out[y + t:y + th, x + l:x + tw] = c[t:th, l:tw]
+    def classify(self, method='yolo'):
+        """Class of every pixel by the chosen method. Returns (class map, class names)."""
+        from . import methods
+        out, names, self.agree = methods.predict(self.img, method)
         return out, names
 
     # ---- results --------------------------------------------------------------
@@ -207,10 +187,10 @@ class Project:
                 out.append('vegetative')
         return ', '.join(out)
 
-    def results(self, fields, plots, th, date=''):
+    def results(self, fields, plots, th, date='', method='yolo'):
         """fields / plots: [{'name', 'pts', 'crop' (optional, set by the user)}]."""
         veg, tree = self.masks(th)
-        sem, names = self.classify()
+        sem, names = self.classify(method)
         crops = [i for i, n in enumerate(names) if n not in NOT_CROP]
         water = np.zeros_like(veg)
         overlay = np.zeros((self.h, self.w, 4), np.uint8)
@@ -228,7 +208,8 @@ class Project:
                                  area_ha=round(float(area.sum()) * RES * RES / 1e4, 4),
                                  soil_ha=round(float((~veg & ~water & m).sum()) * RES * RES / 1e4, 4),
                                  mix={names[crops[i]]: round(float(v / total), 2) for i, v in enumerate(votes) if v / total > 0.05},
-                                 stage=self.stage(crop, veg & ~tree & m, date)))
+                                 stage=self.stage(crop, veg & ~tree & m, date),
+                                 agree='' if self.agree is None else round(float(self.agree[area].mean()), 2) if area.any() else 0))
                 if kind == 'field':
                     overlay[m & ~veg] = (*COLOURS['Soil'], 120)
                     overlay[area] = (*COLOURS.get(crop, COLOURS['Plants']), 150)

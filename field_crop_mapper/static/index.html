@@ -14,7 +14,7 @@ button{cursor:pointer}button.on{background:#1769aa;color:#fff}
 table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:2px 5px;text-align:left;white-space:nowrap}
 td input{border:0;width:100%;min-width:60px}tr.sel{background:#fff3b0}.ask{background:#ffe0e0}
 #msg{color:#1769aa;margin-left:auto}
-#results table{width:100%}#results td:first-child{white-space:normal;max-width:96px}#results td{padding-left:3px;padding-right:3px}
+#results table{width:100%}#results progress{width:100%;height:16px}#results td:first-child{white-space:normal;max-width:96px}#results td{padding-left:3px;padding-right:3px}
 </style></head><body>
 <div id="side">
 <h3>1. Open</h3>
@@ -37,6 +37,7 @@ td input{border:0;width:100%;min-width:60px}tr.sel{background:#fff3b0}.ask{backg
 <div class="row"><button id="findplots">Find plots from soil gaps</button></div>
 <div class="row"><button id="shpload">Load shapefile</button><button id="shpsave">Save shapefile</button></div>
 <h3>5. Results</h3>
+<div class="row">Model <select id="method"></select></div>
 <div class="row"><button id="run"><b>Identify crop and area</b></button><button id="export">Export table + map</button></div>
 <div id="results"></div>
 </div>
@@ -199,18 +200,29 @@ $('shpsave').onclick=async()=>{const p=await post('/browse',{ext:'.shp',save:tru
   await post('/shp/write',{path:p.path,shapes:S[layer]});say(layer+' saved to '+p.path)};
 $('run').onclick=async()=>{
   say('Identifying crops…');
-  const r=await post('/run',{fields:S.fields,plots:S.plots,th:th(),date:$('date').value});
-  over=await new Promise(ok=>{const i=new Image();i.onload=()=>ok(i);i.src='/overlay?'+Date.now()});draw();
   const box=$('results');box.textContent='';
+  const note=document.createElement('div'),bar=document.createElement('progress');bar.max=1;box.append(note,bar);$('run').disabled=true;
+  const t0=Date.now();let last={text:'Starting',done:0};
+  const show=()=>{const s=Math.round((Date.now()-t0)/1000);bar.value=last.done;note.textContent=last.text+' · '+Math.round(100*last.done)+'% · '+s+' s'};show();
+  const timer=setInterval(async()=>{try{last=await(await fetch('/progress')).json()}catch(e){}if(bar.isConnected)show()},500);
+  try{
+  const r=await post('/run',{fields:S.fields,plots:S.plots,th:th(),date:$('date').value,method:$('method').value});
+  over=await new Promise(ok=>{const i=new Image();i.onload=()=>ok(i);i.src='/overlay?'+Date.now()});draw();
+  box.textContent='';
   const tb=document.createElement('table');box.appendChild(tb);
   const row=(cells,tag,cls)=>{const tr=tb.insertRow();if(cls)tr.className=cls;cells.forEach(c=>{const d=document.createElement(tag);d.textContent=c;tr.appendChild(d)})};
-  row(['name','crop','ha','stage'],'th');
+  const together=$('method').value==='together';
+  row(['name','crop','ha','stage',...(together?['agree']:[])],'th');
   r.rows.sort((a,b)=>(a.kind==='plot')-(b.kind==='plot'));
-  r.rows.forEach(x=>row([x.name,x.crop+(x.ask?' ?':''),x.area_ha,x.stage],'td',x.ask?'ask':''));
+  r.rows.forEach(x=>row([x.name,x.crop+(x.ask?' ?':''),x.area_ha,x.stage,...(together?[typeof x.agree==='number'?Math.round(100*x.agree)+'%':'']:[])],'td',x.ask?'ask':''));
   say(r.rows.some(x=>x.ask)?'Rows marked ? are unsure: please type the right crop in the table below and run again.':'Done.');
+  }catch(e){box.textContent='Could not finish: '+e.message;throw e}
+  finally{clearInterval(timer);$('run').disabled=false}
 };
 $('export').onclick=async()=>{const p=await post('/browse',{ext:'.csv',save:true});if(!p.path)return;await post('/export',{path:p.path});say('Saved the table and map.')};
 window.onresize=draw;
+fetch('/methods').then(r=>r.json()).then(list=>{for(const m of list){const o=new Option(m.label+(m.ready?'':' (not trained)'),m.id);o.disabled=!m.ready;$('method').add(o)}
+  const first=list.find(m=>m.ready);if(first)$('method').value=first.id});
 (function init(){$('t_green').value=0.05;$('t_height').value=0.25;$('t_tree').value=2.5;showTh()})();
 // ---- grid: live preview, draggable block lines, Split makes it real, Edit grid re-opens it ----
 let GR=null;

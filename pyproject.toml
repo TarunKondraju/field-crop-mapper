@@ -4,13 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "field-crop-mapper"
-version = "0.1.0"
+version = "0.2.0"
 description = "Mark, learn and map crops on drone RGB orthomosaics"
 readme = "README.md"
 license = { text = "AGPL-3.0-or-later" }
 authors = [{ name = "Tarun Teja Kondraju" }]
 requires-python = ">=3.10"
 dependencies = ["flask>=3", "numpy", "opencv-python", "rasterio", "affine", "pillow", "geopandas", "shapely", "ultralytics>=8.4"]
+
+[project.optional-dependencies]
+methods = ["torch", "torchvision", "transformers>=4.40", "scikit-learn", "joblib"]
 
 [project.scripts]
 field-crop-mapper = "field_crop_mapper.__main__:main"

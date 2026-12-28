@@ -102,6 +102,19 @@ def plots():
     d = request.get_json()
     return jsonify(P.find_plots([f['pts'] for f in d['fields']], d['th'], float(d.get('min_area', 4)), float(d.get('gap', 0.4))))
 
+@app.get('/methods')
+def method_list():
+    from . import methods
+    have = methods.available()
+    out = [dict(id=k, label=v, ready=k in have) for k, v in methods.LABELS.items()]
+    out.append(dict(id='together', label='All trained methods together', ready=len(have) >= 3))
+    return jsonify(out)
+
+@app.get('/progress')
+def progress():
+    from . import methods
+    return jsonify(methods.PROGRESS)
+
 @app.post('/run')
 def run():
     global RESULT
@@ -109,7 +122,9 @@ def run():
     if not d['fields']:
         raise ValueError('Draw at least one field boundary first.')
     with BUSY:
-        rows, overlay = P.results(d['fields'], d['plots'], d['th'], d.get('date', ''))
+        from . import methods
+        methods.PROGRESS.update(text='Finding plants and soil', done=0.0)
+        rows, overlay = P.results(d['fields'], d['plots'], d['th'], d.get('date', ''), d.get('method', 'yolo'))
     RESULT = (rows, overlay, d)
     return jsonify(rows=rows)
 
@@ -136,7 +151,7 @@ def export():
     if not path.lower().endswith('.csv'):
         raise ValueError('Choose a .csv file name.')
     rows, over, d = RESULT
-    cols = ['kind', 'name', 'crop', 'confidence', 'area_ha', 'soil_ha', 'stage']
+    cols = ['kind', 'name', 'crop', 'confidence', 'area_ha', 'soil_ha', 'stage', 'agree']
     with open(path, 'w', newline='') as f:
         w = csv.DictWriter(f, cols, extrasaction='ignore'); w.writeheader(); w.writerows(rows)
     a = over[..., 3:4].astype(np.float32) / 255
